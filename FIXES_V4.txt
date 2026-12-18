@@ -1,0 +1,52 @@
+Physics Arc 3D — v4 수정 사항
+
+[1] 카메라 회전 (방향키)
+- 마우스 기반 카메라 회전 코드 없음 (pointer 이벤트는 조준 전용).
+- ← → : camYaw 를 1.6 rad/sec 로 연속 회전, ↑ ↓ : camPitch 를 1.1 rad/sec 로 연속 회전.
+- keydown 에서 keys[code]=true 로 플래그만 세우고, 실제 회전은 매 animate() 프레임에서
+  dt 를 곱해 적분한다. setInterval 미사용, 단계적 점프 없음.
+- camPitch 는 0.06 ~ 1.25 rad 로 clamp → 카메라 뒤집힘 없음. 카메라 y 는 0.6 아래로 내려가지 않음.
+- 이전 버전은 camera.position.lerp(desired, 0.16) 을 사용해 프레임레이트에 따라
+  카메라가 흔들렸다. 이제 카메라 위치는 구면좌표로 정확히 계산하고,
+  주시점/거리만 1-exp(-6*dt) 감쇠로 부드럽게 따라간다(프레임레이트 독립).
+
+[2] 공 움직임 끊김
+- physics 와 render 를 완전히 분리. PHYSICS_DT = 1/120 고정 스텝 + accumulator.
+- previousSimPosition / simPosition 사이를 alpha = accumulator/PHYSICS_DT 로 보간해
+  ball.position 에 적용 (렌더 전용 값 renderPosition).
+- frameDt 는 0.05 로 상한, MAX_STEPS 8 로 나선형 지연(spiral of death) 방지.
+- 근본 원인 수정 1: 이전 버전은 running 중 카메라가 항상 공을 따라다녀서
+  공은 화면 중앙에 고정되고 배경이 흔들렸다 → FREE/OVERVIEW 에서는 경기장을 보고,
+  BALL 모드에서만 공을 따라간다.
+- 근본 원인 수정 2: burst() 가 매번 새 Mesh/Geometry/Material 을 만들고 objects 배열에
+  계속 쌓아 GC 히칭과 프레임 낭비를 유발했다 → 140개 파티클 풀로 교체(런타임 할당 0).
+- 근본 원인 수정 3: beep() 이 호출마다 new AudioContext() 를 만들었다(브라우저 6개 제한 +
+  히칭) → AudioContext 1개 재사용.
+- 그림자 카메라 범위가 기본 ±5 라 30m 경기장을 못 덮었다 → ±22 로 설정.
+
+[3] 포물선 각도
+- 발사각을 강제 clamp 하지 않고, 드래그를 실제 3D 발사 벡터로 변환한다.
+  dragVector(dx,dy) → { heading(수평 방향), elevation(발사각), power(세기) }
+                    → launchVelocity = heading*speed*cos(elev) + up*speed*sin(elev)
+- 위로 드래그 = elevation 증가(수직 속도 증가), 아래로 = 감소. 좌우 = 수평 방향.
+  드래그 길이 = 세기(7~19 m/s). 기본값은 48°.
+- 이전 버전이 직선처럼 보였던 진짜 원인은 각도(32°)보다 '속도가 경기장에 비해 과했던 것'.
+  속도 최대 24 → 수평 사거리 36m 로 30m 경기장을 순식간에 가로질렀다.
+  속도를 7~19 로 낮추고 각도를 26~70° 로 넓혀, 정점/사거리 비율이 0.24~0.5 가 되도록 했다.
+  (수학적으로 이 비율 = tan(발사각)/4 이며, 중력 크기와는 무관하다.)
+- 중력은 Vector3(0,-9.8,0), semi-implicit Euler, 저중력 zone 은 배율 적용.
+
+[4] 예측 궤적 = 실제 궤적
+- 예측선과 실제 공이 동일한 stepBall(pos, vel, dt, t, live) 함수를 동일한 1/120 스텝으로 호출한다.
+  (이전에는 예측=해석식 0.5gt², 실제=Euler 적분이라 서로 달랐다.)
+  벽 반사·포털·저중력·경계 반사까지 예측에 포함된다.
+- 궤적 라인은 Float32Array 를 미리 잡고 setDrawRange 로만 갱신 → 드래그 중 할당 없음.
+
+[5] 그 외 실제 버그 수정
+- 미스 후 다음 발사가 '추락 지점'에서 시작되던 버그 → 0.7초 후 시작 위치로 복귀.
+- zone 판정이 mesh.scale(=1) 을 썼기 때문에 저중력 구역이 사실상 동작하지 않던 버그
+  → BoxGeometry 크기의 절반을 userData.half 에 저장해 판정.
+- 벽/플랫폼에 충돌 처리가 아예 없었다 → 회전(Y축) 지원 OBB-Sphere 충돌 + 반사(restitution 0.8).
+- 포털/스위치에 로직이 없었다 → 포털 텔레포트, 스위치 점등 구현.
+- clearWorld 에서 geometry/material dispose 추가(메모리 누수).
+- 별점 계산식 Math.max(1, 3-(3-shots)) 의 잘못된 식 수정.
